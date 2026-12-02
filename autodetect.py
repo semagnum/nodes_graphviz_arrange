@@ -91,8 +91,8 @@ class GraphvizAutodetect(bpy.types.Operator):
     @classmethod
     def require_graphviz(cls, context):
         dot_path = None
-        if __name__ in context.preferences.addons:
-            dot_path = context.preferences.addons[__name__].preferences.dot_path
+        if __package__ in context.preferences.addons:
+            dot_path = context.preferences.addons[__package__].preferences.dot_path
         if dot_path is None:
             dot_path = GraphvizAutodetect.find_graphviz()
         if dot_path is None:
