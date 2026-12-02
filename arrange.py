@@ -41,36 +41,80 @@ EDGE_TO = re.compile(r"node_(\d+):i(\d+)")
 
 
 def index_of_socket(sockets, query_socket):
-    for index, socket in enumerate(sockets):
-        if socket == query_socket:
-            return index
-    return 0
+    return next(
+        (
+            index
+            for index, socket in enumerate(sockets)
+            if socket == query_socket
+        ),
+        0
+    )
+
+
+def process_reroute_nodes(node_tree, reroute_nodes):
+    nodes_to_remove = set()
+
+    for info in reroute_nodes.values():
+        from_count, to_count = len(info["from"]), len(info["to"])
+        if from_count > 1 or to_count > 1 or (from_count == 0 and to_count == 0):
+            continue
+
+        from_socket, to_socket = None, None
+        from_node, to_node = None, None
+
+        for edge in info["from"]:
+            from_socket = edge["socket"]
+            from_node = edge["node"]
+            node_tree.links.remove(edge["link"])
+            if edge["node"].name in reroute_nodes:
+                reroute_nodes[edge["node"].name]["to"] = [
+                    e for e in reroute_nodes[edge["node"].name]["to"] if
+                    e["node"] != info["node"]]
+
+        for edge in info["to"]:
+            to_socket = edge["socket"]
+            to_node = edge["node"]
+            node_tree.links.remove(edge["link"])
+            if edge["node"].name in reroute_nodes:
+                reroute_nodes[edge["node"].name]["from"] = [
+                    e for e in reroute_nodes[edge["node"].name]["from"] if
+                    e["node"] != info["node"]]
+
+        if from_socket is not None and to_socket is not None:
+            new_link = node_tree.links.new(from_socket, to_socket)
+            for edge in info["from"]:
+                if edge["node"].name in reroute_nodes:
+                    reroute_nodes[edge["node"].name]["to"].append(
+                        {"link": new_link, "socket": to_socket, "node": to_node})
+            for edge in info["to"]:
+                if edge["node"].name in reroute_nodes:
+                    reroute_nodes[edge["node"].name]["from"].append(
+                        {"link": new_link, "socket": from_socket, "node": from_node})
+
+        nodes_to_remove.add(info["node"].name)
+
+    return nodes_to_remove
 
 
 class GraphvizArrange(bpy.types.Operator):
-    """Arranges nodes via Graphviz."""
+    """Arranges nodes in the entire node tree via Graphviz"""
     bl_idname = "node.graphviz_arrange"
-    bl_label = "Arrange Nodes via Graphviz"
+    bl_label = "Arrange Node Tree via Graphviz"
     bl_options = {'REGISTER', 'UNDO'}
 
-    def invoke(self, context, event):
-        node_editors = [
-            area for area in bpy.context.screen.areas if area.type == 'NODE_EDITOR']
-        if len(node_editors) == 0:
-            self.report({'ERROR'}, "No node editor is open")
-            return {'CANCELLED'}
-        if len(node_editors) > 1:
-            self.report({'ERROR'}, "More than one node editor is open")
-            return {'CANCELLED'}
+    @classmethod
+    def poll(cls, context):
+        return context.area.type == 'NODE_EDITOR'
 
-        node_editor = node_editors[0]
+    def invoke(self, context, event):
+        node_editor = context.area
         node_space = node_editor.spaces[0]
         node_tree = node_space.node_tree
         if node_tree.nodes.active:
             while node_tree.nodes.active != context.active_node:
                 node_tree = node_tree.nodes.active.node_tree
 
-        logger().info(node_editor.spaces[0].path.to_string)
+        logger().info(node_space.path.to_string)
 
         self.remove_passthrough_reroute_nodes(node_tree)
         try:
@@ -94,16 +138,15 @@ class GraphvizArrange(bpy.types.Operator):
         return {'FINISHED'}
 
     def remove_passthrough_reroute_nodes(self, node_tree):
-        nodes_to_remove = set()
-
-        reroute_nodes = {}
-        for node in node_tree.nodes:
-            if node.bl_idname == "NodeReroute":
-                reroute_nodes[node.name] = {
-                    "node": node,
-                    "from": [],
-                    "to": [],
-                }
+        reroute_nodes = {
+            node.name: {
+                "node": node,
+                "from": [],
+                "to": [],
+            }
+            for node in node_tree.nodes
+            if node.bl_idname == "NodeReroute"
+        }
 
         # Build doubly-linked list.
         for link in node_tree.links:
@@ -117,44 +160,7 @@ class GraphvizArrange(bpy.types.Operator):
 
         logger().info(repr(reroute_nodes))
 
-        for info in reroute_nodes.values():
-            from_count, to_count = len(info["from"]), len(info["to"])
-            if from_count > 1 or to_count > 1 or (from_count == 0 and to_count == 0):
-                continue
-
-            from_socket, to_socket = None, None
-            from_node, to_node = None, None
-
-            for edge in info["from"]:
-                from_socket = edge["socket"]
-                from_node = edge["node"]
-                node_tree.links.remove(edge["link"])
-                if edge["node"].name in reroute_nodes:
-                    reroute_nodes[edge["node"].name]["to"] = [
-                        e for e in reroute_nodes[edge["node"].name]["to"] if
-                        e["node"] != info["node"]]
-
-            for edge in info["to"]:
-                to_socket = edge["socket"]
-                to_node = edge["node"]
-                node_tree.links.remove(edge["link"])
-                if edge["node"].name in reroute_nodes:
-                    reroute_nodes[edge["node"].name]["from"] = [
-                        e for e in reroute_nodes[edge["node"].name]["from"] if
-                        e["node"] != info["node"]]
-
-            if from_socket is not None and to_socket is not None:
-                new_link = node_tree.links.new(from_socket, to_socket)
-                for edge in info["from"]:
-                    if edge["node"].name in reroute_nodes:
-                        reroute_nodes[edge["node"].name]["to"].append(
-                            {"link": new_link, "socket": to_socket, "node": to_node})
-                for edge in info["to"]:
-                    if edge["node"].name in reroute_nodes:
-                        reroute_nodes[edge["node"].name]["from"].append(
-                            {"link": new_link, "socket": from_socket, "node": from_node})
-
-            nodes_to_remove.add(info["node"].name)
+        nodes_to_remove = process_reroute_nodes(node_tree, reroute_nodes)
 
         for node in list(node_tree.nodes):
             if node.name in nodes_to_remove:
@@ -200,14 +206,18 @@ class GraphvizArrange(bpy.types.Operator):
                     if control_point_count == 4:
                         continue
 
-                    # FIXME: O(n)
-                    for link in node_tree.links:
-                        if link.from_node == from_node and \
-                            link.from_socket == from_node.outputs[from_socket] and \
-                                link.to_node == to_node and \
-                                link.to_socket == to_node.inputs[to_socket]:
-                            node_tree.links.remove(link)
-                            break
+                    link_to_remove = next(
+                        (
+                            link
+                            for link in node_tree.links
+                            if link.from_node == from_node and
+                               link.from_socket == from_node.outputs[from_socket] and
+                               link.to_node == to_node and
+                               link.to_socket == to_node.inputs[to_socket]
+                        ), None
+                    )
+                    if link_to_remove is not None:
+                        node_tree.links.remove(link_to_remove)
 
                     last_node, last_socket = from_node, from_socket
                     control_point_index = 2
@@ -480,18 +490,22 @@ class GraphvizArrange(bpy.types.Operator):
                                         cell_width=table_width,
                                         cell_height=NODE_DYS / 2.0)
 
-        visible_outputs, visible_inputs = [], []
-        for output_index, output in enumerate(node.outputs):
-            if output.enabled:
-                visible_outputs.append((output_index, output))
-        for input_index, input in enumerate(node.inputs):
-            if not input.enabled:
-                continue
-            height = NODE_DY
-            if input.type == 'VECTOR' and not input.is_linked and not input.hide_value:
-                height += NODE_DY * 3.0
-            visible_inputs.append(
-                {"input": input, "index": input_index, "height": height})
+        visible_outputs = [
+            (output_index, output)
+            for output_index, output in enumerate(node.outputs)
+            if output.enabled
+        ]
+        visible_inputs = [
+            {
+                "input": input,
+                "index": input_index,
+                "height": (NODE_DY * 4.0
+                           if input.type == 'VECTOR' and not input.is_linked and not input.hide_value
+                           else NODE_DY)
+            }
+            for input_index, input in enumerate(node.inputs)
+            if input.enabled
+        ]
 
         for visible_output_index, (output_index, output) in enumerate(visible_outputs):
             current_y += self.write_dot_row(dot_file=dot_file,
